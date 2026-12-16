@@ -144,7 +144,7 @@ function Editor({
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ padding: 24, gap: 15 }}
         >
-          <View style={s.line}>
+          <View style={[s.line, { paddingRight: 54 }]}>
             <Text style={s.heading}>
               {note?.conflict ? 'Resolve edits' : note ? 'Edit note' : 'New note'}
             </Text>

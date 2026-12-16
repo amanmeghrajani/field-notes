@@ -1,0 +1,86 @@
+# Start with a fresh installation and a reachable localhost API.
+appId: host.exp.Exponent
+---
+- tapOn:
+    text: "Continue"
+    optional: true
+- runFlow:
+    when:
+      visible: "Go home"
+    commands:
+      - tapOn:
+          point: "50%,23%"
+- extendedWaitUntil:
+    visible:
+      id: "network"
+    timeout: 30000
+- tapOn:
+    id: "network"
+- assertVisible: "Offline mode.*"
+- tapOn:
+    id: "new"
+- tapOn:
+    id: "title"
+- inputText: "Willow Ridge"
+- tapOn:
+    id: "body"
+- inputText: "Three tracks in the mud."
+- tapOn:
+    id: "save"
+- tapOn: ".*Willow Ridge.*"
+- tapOn:
+    id: "attach"
+- tapOn:
+    id: "interrupt"
+- tapOn:
+    id: "save"
+- assertVisible: ".*Willow Ridge.*"
+- takeScreenshot: offline
+- tapOn:
+    id: "network"
+- tapOn:
+    id: "sync"
+- extendedWaitUntil:
+    visible: "Upload interrupted.*"
+    timeout: 40000
+- takeScreenshot: interrupted
+- tapOn:
+    id: "sync"
+- extendedWaitUntil:
+    visible: "Resumed after part 2.*"
+    timeout: 40000
+- takeScreenshot: resumed
+- tapOn:
+    id: "note-oak-bend"
+- tapOn:
+    id: "body"
+- eraseText: 100
+- inputText: "Fresh nests in the reeds."
+- tapOn:
+    id: "save"
+- scrollUntilVisible:
+    element:
+      id: "peer"
+    direction: DOWN
+- tapOn:
+    id: "peer"
+- extendedWaitUntil:
+    visible: "Teammate edit saved.*"
+    timeout: 40000
+- tapOn:
+    id: "sync"
+- extendedWaitUntil:
+    visible: "Two edits need your review."
+    timeout: 40000
+- tapOn:
+    id: "note-oak-bend"
+- assertVisible: "Resolve edits"
+- takeScreenshot: conflict
+- tapOn:
+    id: "merge"
+- tapOn:
+    id: "sync"
+- extendedWaitUntil:
+    visible: "All changes synced."
+    timeout: 40000
+- takeScreenshot: merged
