@@ -299,7 +299,7 @@ export default function App() {
       <SafeAreaView style={s.screen}>
         <StatusBar style="dark" />
         <ScrollView contentContainerStyle={s.page}>
-          <View style={s.line}>
+          <View style={[s.line, { paddingRight: 54 }]}>
             <View style={s.inline}>
               <Feather name="compass" color={accent} size={23} />
               <Text style={s.eyebrow}>RIVER SURVEY</Text>
