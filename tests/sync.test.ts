@@ -143,3 +143,35 @@ test('a late response never erases an even newer local edit', () => {
   assert.notEqual(c.journal.get(draft.id)?.pending, pending)
   c.close()
 })
+
+test('a third edit arriving during review forces another explicit resolution', async (t) => {
+  const { open, remote } = await setup(t)
+  const c = open()
+  c.journal.save({ ...starter, body: 'A second nest.' })
+  await remote.peer(starter.id)
+  await sync(c.journal, remote, normal)
+  const newest = await remote.peer(starter.id)
+  c.journal.resolve(starter.id, 'mine')
+  await sync(c.journal, remote, normal)
+  assert.equal(statusOf(c.journal.get(starter.id)!), 'Conflict')
+  assert.equal(c.journal.get(starter.id)!.body, 'A second nest.')
+  assert.deepEqual(c.journal.get(starter.id)!.conflict, newest)
+  assert.equal((await remote.pull())[0].version, 3)
+  c.close()
+})
+
+test('two independent local journals can exchange new records without overwriting offline work', async (t) => {
+  const { remote, open } = await setup(t)
+  const left = open(),
+    right = client()
+  left.journal.save(draft)
+  right.journal.save({ ...starter, body: 'East bank.' })
+  await sync(left.journal, remote, normal)
+  await sync(right.journal, remote, normal)
+  await sync(left.journal, remote, normal)
+  for (const c of [left, right]) {
+    assert.equal(c.journal.get(draft.id)?.body, draft.body)
+    assert.equal(c.journal.get(starter.id)?.body, 'East bank.')
+    c.close()
+  }
+})
