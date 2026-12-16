@@ -1,0 +1,51 @@
+# Field Notes
+
+A React Native field journal built with Expo, SQLite and a Node.js sync API. The river survey, notes and attached CSV are synthetic. The hard case is an upload that **succeeded on the server but looked like a failure on the phone**.
+
+[49-second simulator demo](docs/walkthrough.mp4) · [Native test](.maestro/walkthrough.yaml) · [Resumed transfer](docs/resumed.png) · [Merged journal](docs/merged.png)
+
+| Offline capture | Lost upload reply | Conflict resolution |
+| --- | --- | --- |
+| ![Queued note](docs/offline.png) | ![Interrupted upload](docs/interrupted.png) | ![Compare both observations](docs/conflict.png) |
+
+The recording slows down the interrupted upload and merge for review. The blue gear belongs to Expo Go.
+
+## Run in the iOS simulator
+
+Use Node 22.13+ with npm and macOS with Xcode, a bootable iPhone simulator, and Expo Go for SDK 57. Boot a clean simulator for a fresh walkthrough. In the repository run
+
+```sh
+npm run demo
+```
+
+The command installs dependencies and starts the loopback API on 4314 and Metro on 8081, then opens iOS. Accept the Expo Go prompt and dismiss its first-run developer menu. Ctrl+C stops the servers. SQLite persists in the app sandbox and `.local/field.sqlite` on the API host. Node 22 may emit an experimental SQLite warning. For another isolated run, boot a fresh simulator and use `FIELD_DB=:memory: npm run ios` after setup.
+
+## Two-minute walkthrough
+
+- **0:00** Tap **Online** to block sync in the app. Add a note at Willow Ridge, attach the sample survey CSV, enable **Simulate lost upload reply** and save. The record and retry ID live in the same SQLite row.
+- **0:30** Tap **Offline** to reconnect and choose **Sync now**. After part two commits, the API drops the socket. The phone shows one confirmed part. Sync again. The server reports two saved parts, so only the third is sent.
+- **1:00** Edit **Oak Bend** and save. Before syncing, tap **Simulate teammate edit**. Sync to expose the revision conflict. Open **Resolve edits** to compare the two copies.
+- **1:30** Keep both observations, then sync. The merged text targets the latest team revision. A further competing edit reopens review.
+
+## Design
+
+```mermaid
+flowchart LR
+    A[Expo editor] --> B[(Device SQLite)]
+    B -->|pending mutation + base revision| C[Sync engine]
+    C -->|idempotent PUT| D[Node API]
+    D -->|write + receipt| E[(Server SQLite)]
+    D -->|409 with team copy| B
+    C -->|check offset then send missing parts| F[Upload endpoint]
+    F -->|verify SHA-256 before download| E
+```
+
+[Journal](src/storage.ts) coalesces unsent edits per record. [Sync](src/sync.ts) asks the API for the accepted part count before resuming. [The API](server/api.ts) keeps a receipt for each accepted mutation, returns the original response on retry, and rejects changed content under the same ID. Metadata and attachment transfer are separate. Incomplete attachments cannot be downloaded.
+
+**Trade-offs.** This single-team exercise syncs manually, pulls all notes, stores a small three-part text attachment and retains receipts indefinitely. The switch simulates loss of connectivity at the sync boundary. It leaves Metro and the simulator network intact. Real connection loss also blocks sync or leaves work queued. There is no sign-in, deletion protocol, background worker or encryption layer. It targets a local iOS simulator.
+
+## Verification
+
+On an iPhone 16 Pro simulator running iOS 26.3, the recovered file had 180 data rows and 8,396 bytes. Its SHA-256 matched the note’s file ID. Both observations persisted on the server at revision 3. Inspect the records with `curl http://127.0.0.1:4314/notes`. The download path is `/uploads/<file-id>/content`.
+
+After setup, `npm run check` type-checks and exercises disk persistence, merge policies, competing writes, retry receipts, chunk validation and restart recovery through actual SQLite and HTTP. `npm run bundle` builds the iOS JavaScript bundle. CI runs both on Linux. The simulator walkthrough is separate. With the default journal open on a fresh simulator and an empty demo database, use `maestro test .maestro/walkthrough.yaml` from the repo root.
