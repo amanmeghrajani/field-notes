@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict'
+import { test, type TestContext } from 'node:test'
+import { createHash, randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
+import { once } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { api } from '../server/api.ts'
+import { Journal } from '../src/storage.ts'
+import { starter, trace, split, statusOf } from '../src/model.ts'
+import { connect, sync } from '../src/sync.ts'
+
+function client(path = ':memory:') {
+  const db = new DatabaseSync(path)
+  const journal = new Journal(
+    {
+      execSync: (sql) => db.exec(sql),
+      runSync: (sql, ...args) => db.prepare(sql).run(...args),
+      getAllSync: <T>(sql: string, ...args: string[]) => db.prepare(sql).all(...args) as T[],
+    },
+    randomUUID,
+  )
+  return { journal, close: () => db.close() }
+}
+const normal = { offline: false, interrupt: false }
+const draft = { id: 'ridge', title: 'Ridge', body: 'North gate open.' }
+async function setup(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'notes-'))
+  const svc = api(join(root, 'api.db')),
+    server = svc.app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  assert(address && typeof address === 'object')
+  const url = 'http://127.0.0.1:' + address.port
+  const path = join(root, 'client.db')
+  const open = () => {
+    const c = client(path)
+    return c
+  }
+  t.after(() => {
+    server.close()
+    svc.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  return { open, url, remote: connect(url) }
+}
+test('an offline create survives closing SQLite and makes no requests until reconnect', async (t) => {
+  const { open, remote } = await setup(t)
+  const first = open()
+  first.journal.save(draft)
+  const snapshot = first.journal.get(draft.id)!
+  await sync(first.journal, remote, { ...normal, offline: true })
+  assert.equal((await remote.pull()).length, 1)
+  first.close()
+  const second = open()
+  assert.deepEqual(second.journal.get(draft.id), snapshot)
+  await sync(second.journal, remote, normal)
+  assert.equal(statusOf(second.journal.get(draft.id)!), 'Synced')
+  assert.equal((await remote.pull()).length, 2)
+  second.close()
+})
+test('a lost note response is idempotent even after another writer commits', async (t) => {
+  const { remote } = await setup(t)
+  const write = { ...draft, version: 0, mutation: randomUUID() }
+  const receipt = await remote.push(write)
+  await remote.peer(draft.id)
+  assert.deepEqual(await remote.push(write), receipt)
+  assert.equal((await remote.pull()).find((n) => n.id === draft.id)?.version, 2)
+  await assert.rejects(remote.push({ ...write, body: 'Different' }), /422/)
+})
+for (const choice of ['merge', 'mine', 'theirs'] as const)
+  test('conflict survives restart, resolved with ' + choice, async (t) => {
+    const { open, remote } = await setup(t)
+    const first = open()
+    first.journal.save({ ...starter, body: 'My observation.' })
+    const peer = await remote.peer(starter.id)
+    await sync(first.journal, remote, normal)
+    first.close()
+    const second = open()
+    assert.deepEqual(second.journal.get(starter.id)?.conflict, peer)
+    second.journal.resolve(starter.id, choice)
+    await sync(second.journal, remote, normal)
+    const saved = (await remote.pull())[0]
+    assert.equal(
+      saved.body,
+      choice === 'mine'
+        ? 'My observation.'
+        : choice === 'theirs'
+          ? peer.body
+          : 'My observation.\n' + peer.body,
+    )
+    assert.equal(saved.version, choice === 'theirs' ? 2 : 3)
+    assert.equal(statusOf(second.journal.get(starter.id)!), 'Synced')
+    second.close()
+  })
+test('lost second chunk response resumes at third part, then verifies all bytes', async (t) => {
+  const { open, remote, url } = await setup(t)
+  const first = open()
+  const hash = createHash('sha256').update(trace).digest('hex')
+  first.journal.save(draft, { hash, parts: split(trace), confirmed: 0 })
+  await assert.rejects(sync(first.journal, remote, { offline: false, interrupt: true }))
+  assert.equal(first.journal.get(draft.id)?.attachment?.confirmed, 1)
+  assert.equal((await remote.cursor(hash)).confirmed, 2)
+  assert.equal((await fetch(url + '/uploads/' + hash + '/content')).status, 404)
+  first.close()
+  const second = open(),
+    indexes: number[] = []
+  await sync(
+    second.journal,
+    {
+      ...remote,
+      send: (...args) => {
+        indexes.push(args[1])
+        return remote.send(...args)
+      },
+    },
+    normal,
+  )
+  assert.deepEqual(indexes, [2])
+  assert.equal(statusOf(second.journal.get(draft.id)!), 'Synced')
+  assert.equal((await remote.pull()).find((n) => n.id === draft.id)?.file, hash)
+  assert.equal(await (await fetch(url + '/uploads/' + hash + '/content')).text(), trace)
+  second.close()
+})
+test('out-of-order parts and corrupt final data cannot publish an attachment', async (t) => {
+  const { remote } = await setup(t)
+  const hash = 'a'.repeat(64)
+  await assert.rejects(remote.send(hash, 1, 'bad', false), /409/)
+  await remote.send(hash, 0, 'x', false)
+  assert.equal((await remote.send(hash, 0, 'x', false)).confirmed, 1)
+  await remote.send(hash, 1, 'z', false)
+  await assert.rejects(remote.send(hash, 2, 'other', false), /422/)
+  assert.equal((await remote.cursor(hash)).confirmed, 0)
+})
+test('a late response never erases an even newer local edit', () => {
+  const c = client()
+  c.journal.save(draft)
+  const pending = c.journal.get(draft.id)?.pending!
+  c.journal.save({ ...draft, body: 'Newer' })
+  c.journal.applied(draft.id, pending, { ...draft, version: 1 })
+  assert.equal(c.journal.get(draft.id)?.body, 'Newer')
+  assert.notEqual(c.journal.get(draft.id)?.pending, pending)
+  c.close()
+})

@@ -1,0 +1,40 @@
+{
+  "name": "field-notes",
+  "private": true,
+  "version": "1.0.0",
+  "main": "index.ts",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "demo": "npm ci && npm run ios",
+    "ios": "node scripts/start.mjs --ios",
+    "start": "node scripts/start.mjs",
+    "api": "tsx server/index.ts",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "check": "tsc --noEmit && npm test",
+    "bundle": "expo export --platform ios --output-dir dist --max-workers 2"
+  },
+  "dependencies": {
+    "expo": "57.0.34",
+    "react": "19.2.3",
+    "react-native": "0.86.3",
+    "expo-status-bar": "~57.0.1",
+    "expo-crypto": "~57.0.4",
+    "expo-sqlite": "~57.0.6",
+    "expo-constants": "~57.0.25",
+    "react-native-safe-area-context": "~5.7.0",
+    "@react-native-community/netinfo": "12.0.1",
+    "react-native-svg": "15.15.4",
+    "lucide-react-native": "^1.0.0",
+    "express": "^5.2.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5",
+    "@types/node": "^22",
+    "@types/react": "~19.2.0",
+    "typescript": "~5.9.3",
+    "tsx": "^4"
+  }
+}

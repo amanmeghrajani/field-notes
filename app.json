@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "Field Notes",
+    "slug": "field-notes",
+    "scheme": "fieldnotes",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": { "supportsTablet": false, "bundleIdentifier": "dev.junipertrail.fieldnotes" },
+    "android": { "package": "dev.junipertrail.fieldnotes" },
+    "plugins": ["expo-sqlite"]
+  }
+}

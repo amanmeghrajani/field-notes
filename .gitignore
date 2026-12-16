@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.local/
+.env*
+*.log
+test-results/
+playwright-report/
+.DS_Store
+.expo/
+ios/
+android/
+*.jks
+*.p8
+*.p12
+*.mobileprovision
+.metro-health-check*
+.expo-shared/
