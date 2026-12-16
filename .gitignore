@@ -15,3 +15,9 @@ android/
 *.mobileprovision
 .metro-health-check*
 .expo-shared/
+# Screenshots emitted by the local Maestro walkthrough
+/offline.png
+/interrupted.png
+/resumed.png
+/conflict.png
+/merged.png

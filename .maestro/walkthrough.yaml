@@ -54,8 +54,8 @@ appId: host.exp.Exponent
     id: "note-oak-bend"
 - tapOn:
     id: "body"
-- eraseText: 100
-- inputText: "Fresh nests in the reeds."
+- inputText: " Fresh nests in the reeds."
+- assertVisible: ".*Fresh nests.*"
 - tapOn:
     id: "save"
 - scrollUntilVisible:
