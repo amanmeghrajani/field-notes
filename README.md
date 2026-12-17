@@ -27,6 +27,12 @@ The command installs dependencies and starts the loopback API on 4314 and Metro 
 - **1:00** Edit **Oak Bend** and save. Before syncing, tap **Simulate teammate edit**. Sync to expose the revision conflict. Open **Resolve edits** to compare the two copies.
 - **1:30** Keep both observations, then sync. The merged text targets the latest team revision. A further competing edit reopens review.
 
+### Try two uploads together
+
+In a fresh offline journal, attach the CSV to **Oak Bend**. Add **Willow Ridge** with its own CSV and enable the lost-reply switch only for Willow Ridge. Reconnect and sync once. [Oak Bend finishes while Willow Ridge waits](docs/partial.png). Close and reopen the app. Tap **Sync now** to finish the remaining file. The server exposes each download only after the complete file passes its hash check.
+
+The [second simulator test](.maestro/partial-sync.yaml) automates both syncs without closing the app. Run `maestro test .maestro/partial-sync.yaml` on a fresh journal and API after dismissing Expo Go prompts.
+
 ## Design
 
 ```mermaid
@@ -41,6 +47,8 @@ flowchart LR
 ```
 
 [Journal](src/storage.ts) coalesces unsent edits per record. [Sync](src/sync.ts) asks the API for the accepted part count before resuming. [The API](server/api.ts) keeps a receipt for each accepted mutation, returns the original response on retry, and rejects changed content under the same ID. Metadata and attachment transfer are separate. Incomplete attachments cannot be downloaded.
+
+The client sends pending text before transferring files. A failed request marks just that record for retry. Before each send, the journal saves the outbound text, base revision and mutation ID. If the reply is lost, it skips that record on the same pull. On retry it replays the original write, then sends any newer local draft against the acknowledged revision. An intervening teammate edit still requires review. Transfers are sequential, so a slow request can delay later records.
 
 **Trade-offs.** This single-team exercise syncs manually, pulls all notes, stores a small three-part text attachment and retains receipts indefinitely. The switch simulates loss of connectivity at the sync boundary. It leaves Metro and the simulator network intact. Real connection loss also blocks sync or leaves work queued. There is no sign-in, deletion protocol, background worker or encryption layer. It targets a local iOS simulator.
 

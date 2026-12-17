@@ -99,7 +99,10 @@ test('lost second chunk response resumes at third part, then verifies all bytes'
   const first = open()
   const hash = createHash('sha256').update(trace).digest('hex')
   first.journal.save(draft, { hash, parts: split(trace), confirmed: 0 })
-  await assert.rejects(sync(first.journal, remote, { offline: false, interrupt: true }))
+  assert.match(
+    await sync(first.journal, remote, { offline: false, interrupt: true }),
+    /Upload interrupted/,
+  )
   assert.equal(first.journal.get(draft.id)?.attachment?.confirmed, 1)
   assert.equal((await remote.cursor(hash)).confirmed, 2)
   assert.equal((await fetch(url + '/uploads/' + hash + '/content')).status, 404)
@@ -174,4 +177,172 @@ test('two independent local journals can exchange new records without overwritin
     assert.equal(c.journal.get(starter.id)?.body, 'East bank.')
     c.close()
   }
+})
+
+function survey(text: string) {
+  return {
+    hash: createHash('sha256').update(text).digest('hex'),
+    parts: split(text),
+    confirmed: 0,
+  }
+}
+
+test('a lost part reply leaves only that survey paused and other records sync in the same pass', async (t) => {
+  const { open, remote, url } = await setup(t)
+  const first = open()
+  const older = survey('first survey\n' + trace)
+  const later = survey('second survey\n' + trace)
+  // The journal returns the most recent edit first. It hits the interruption.
+  first.journal.save(draft, older)
+  first.journal.save({ ...draft, id: 'creek', title: 'Creek' }, later)
+  const team = await remote.peer(starter.id)
+  const result = await sync(first.journal, remote, { ...normal, interrupt: true })
+  assert.match(result, /Upload interrupted/)
+  assert.equal(first.journal.get(starter.id)?.body, team.body)
+  assert.equal(statusOf(first.journal.get(draft.id)!), 'Synced')
+  assert.equal(statusOf(first.journal.get('creek')!), 'Upload paused')
+  assert.equal((await remote.cursor(later.hash)).confirmed, 2)
+  assert.equal(
+    await (await fetch(url + '/uploads/' + older.hash + '/content')).text(),
+    older.parts.join(''),
+  )
+  first.close()
+
+  const next = open()
+  assert.equal(statusOf(next.journal.get('creek')!), 'Upload paused')
+  const sent: Array<[string, number]> = []
+  await sync(
+    next.journal,
+    {
+      ...remote,
+      send: (...args) => {
+        sent.push([args[0], args[1]])
+        return remote.send(...args)
+      },
+    },
+    normal,
+  )
+  assert.deepEqual(sent, [[later.hash, 2]])
+  assert(next.journal.list().every((note) => statusOf(note) === 'Synced'))
+  next.close()
+})
+
+test('a lost note receipt does not create a self-conflict or stop unrelated edits', async (t) => {
+  const { open, remote } = await setup(t)
+  const first = open()
+  first.journal.save({ ...starter, body: 'North bank is clear.' })
+  first.journal.save(draft)
+  const key = first.journal.get(draft.id)?.pending
+  const result = await sync(
+    first.journal,
+    {
+      ...remote,
+      push: async (write) => {
+        const response = await remote.push(write)
+        if (write.id === draft.id) throw Error('Lost response after commit')
+        return response
+      },
+    },
+    normal,
+  )
+  assert.match(result, /retry/i)
+  assert.equal(first.journal.get(draft.id)?.pending, key)
+  assert(!first.journal.get(draft.id)?.conflict)
+  assert.equal(first.journal.get(starter.id)?.version, 2)
+  first.close()
+  const next = open()
+  assert.equal(statusOf(next.journal.get(draft.id)!), 'Retry needed')
+  assert.equal(await sync(next.journal, remote, normal), 'All changes synced.')
+  assert.equal(next.journal.get(draft.id)?.version, 1)
+  assert.equal(statusOf(next.journal.get(draft.id)!), 'Synced')
+  assert.equal((await remote.pull()).find((n) => n.id === draft.id)?.version, 1)
+  next.close()
+})
+
+test('invalid upload cursors cannot advance the local checkpoint', async (t) => {
+  const { open, remote } = await setup(t)
+  const c = open()
+  c.journal.save(draft, survey(trace))
+  for (const confirmed of [-1, 1.5, 4]) {
+    const result = await sync(
+      c.journal,
+      {
+        ...remote,
+        cursor: async () => ({ confirmed }),
+      },
+      normal,
+    )
+    assert.match(result, /Upload interrupted/)
+    assert.equal(c.journal.get(draft.id)?.attachment?.confirmed, 0)
+  }
+  assert.equal(await sync(c.journal, remote, normal), 'All changes synced.')
+  assert.equal(c.journal.get(draft.id)?.attachment?.confirmed, 3)
+  c.close()
+})
+
+for (const withPeer of [false, true]) {
+  test(
+    'a new edit after a lost note acknowledgement ' +
+      (withPeer ? 'preserves a peer conflict' : 'builds on its own receipt'),
+    async (t) => {
+      const { open, remote } = await setup(t)
+      const first = open()
+      first.journal.save(draft)
+      const original = first.journal.get(draft.id)!.pending
+      await sync(
+        first.journal,
+        {
+          ...remote,
+          push: async (write) => {
+            await remote.push(write)
+            throw Error('No acknowledgement')
+          },
+        },
+        normal,
+      )
+      first.journal.save({ ...draft, body: 'Two nests by the gate.' })
+      first.close()
+      const other = withPeer ? await remote.peer(draft.id) : undefined
+      const next = open()
+      const writes: string[] = []
+      await sync(
+        next.journal,
+        {
+          ...remote,
+          push: async (write) => {
+            writes.push(write.mutation)
+            return remote.push(write)
+          },
+        },
+        normal,
+      )
+      const local = next.journal.get(draft.id)!
+      assert.equal(writes[0], original)
+      assert.equal(writes.length, 2)
+      assert.notEqual(writes[1], original)
+      assert.equal(local.body, 'Two nests by the gate.')
+      assert.deepEqual(local.conflict, other)
+      const saved = (await remote.pull()).find((n) => n.id === draft.id)!
+      assert.equal(saved.body, other?.body ?? local.body)
+      assert.equal(saved.version, 2)
+      assert.equal(statusOf(local), withPeer ? 'Conflict' : 'Synced')
+      if (withPeer) {
+        next.journal.resolve(draft.id, 'mine')
+        await sync(next.journal, remote, normal)
+        assert.equal(next.journal.get(draft.id)?.version, 3)
+      }
+      next.close()
+    },
+  )
+}
+
+test('the lab interrupts the selected file even if a different file starts first', async (t) => {
+  const { open, remote } = await setup(t)
+  const c = open()
+  c.journal.save(draft, survey(trace))
+  c.journal.save({ ...draft, id: 'lake' }, survey('later\n' + trace))
+  await sync(c.journal, remote, { ...normal, interrupt: draft.id })
+  assert.equal(statusOf(c.journal.get(draft.id)!), 'Upload paused')
+  assert.equal(statusOf(c.journal.get('lake')!), 'Synced')
+  c.close()
 })

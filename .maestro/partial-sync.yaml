@@ -1,0 +1,46 @@
+# Start on a fresh journal with Expo Go prompts dismissed and the loopback API running.
+appId: host.exp.Exponent
+---
+- assertVisible:
+    id: "network"
+- tapOn:
+    id: "network"
+- assertVisible: "Offline mode.*"
+- tapOn:
+    id: "note-oak-bend"
+- tapOn:
+    id: "attach"
+- tapOn:
+    id: "save"
+- tapOn:
+    id: "new"
+- tapOn:
+    id: "title"
+- inputText: "Willow Ridge"
+- tapOn:
+    id: "body"
+- inputText: "Three tracks in the mud."
+- tapOn:
+    id: "save"
+- tapOn: ".*Willow Ridge.*"
+- tapOn:
+    id: "attach"
+- tapOn:
+    id: "interrupt"
+- tapOn:
+    id: "save"
+- tapOn:
+    id: "network"
+- tapOn:
+    id: "sync"
+- extendedWaitUntil:
+    visible: "Upload interrupted.*"
+    timeout: 40000
+- assertVisible: "2 entries · 1 pending"
+- takeScreenshot: partial
+- tapOn:
+    id: "sync"
+- extendedWaitUntil:
+    visible: "Resumed after part 2.*"
+    timeout: 40000
+- assertVisible: "2 entries · 0 pending"

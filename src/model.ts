@@ -1,7 +1,13 @@
 export type Content = { id: string; title: string; body: string }
 export type Note = Content & { version: number; file?: string | null }
 export type Attachment = { hash: string; parts: string[]; confirmed: number }
-export type Local = Note & { pending?: string; conflict?: Note; attachment?: Attachment }
+export type Local = Note & {
+  pending?: string
+  inFlight?: Write
+  conflict?: Note
+  attachment?: Attachment
+  retry?: 'note' | 'upload'
+}
 export type Write = Note & { mutation: string }
 export type Result = { ok: boolean; note: Note }
 export const starter: Note = {
@@ -19,6 +25,8 @@ export const split = (text: string) =>
   )
 export function statusOf(note: Local) {
   if (note.conflict) return 'Conflict'
+  if (note.retry === 'note') return 'Retry needed'
+  if (note.retry === 'upload') return 'Upload paused'
   if (note.pending) return 'Queued'
   if (note.attachment && note.attachment.confirmed < note.attachment.parts.length)
     return 'Uploading'

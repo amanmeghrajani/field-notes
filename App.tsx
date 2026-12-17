@@ -93,7 +93,7 @@ function Editor({
 }: {
   note: Local | null
   close: () => void
-  saved: (interrupt: boolean) => void
+  saved: (interrupt: string | false) => void
 }) {
   const [title, setTitle] = useState(note?.title ?? ''),
     [body, setBody] = useState(note?.body ?? '')
@@ -122,7 +122,7 @@ function Editor({
         attachment = { hash, parts: split(csv), confirmed: 0 }
       }
       journal.save(entry, attachment)
-      saved(attach && interrupt)
+      saved(attach && interrupt ? entry.id : false)
     } catch {
       report('Could not save this note. Try again.')
       write(false)
@@ -262,7 +262,7 @@ export default function App() {
   const [flight, simulate] = useState(false),
     [busy, working] = useState(false),
     [message, say] = useState(''),
-    [drop, interrupt] = useState(false)
+    [drop, interrupt] = useState<string | false>(false)
   const net = useNetInfo()
   const offline = flight || net.isConnected === false
   const pending = notes.filter((n) => statusOf(n) !== 'Synced')
@@ -363,7 +363,7 @@ export default function App() {
           </View>
           {notes.map((item) => {
             const status = statusOf(item),
-              warn = status === 'Conflict' || status === 'Uploading'
+              warn = !!item.retry || status === 'Conflict' || status === 'Uploading'
             const a = item.attachment
             return (
               <View key={item.id} style={s.card}>
@@ -372,6 +372,11 @@ export default function App() {
                   accessibilityRole="button"
                   disabled={busy}
                   accessibilityLabel={(item.conflict ? 'Resolve ' : 'Edit ') + item.title}
+                  accessibilityValue={{
+                    text: a
+                      ? status + ', ' + a.confirmed + ' of ' + a.parts.length + ' parts confirmed'
+                      : status,
+                  }}
                   onPress={() => edit(item)}
                   style={{ gap: 9 }}
                 >
@@ -387,7 +392,9 @@ export default function App() {
                     <View style={{ gap: 7 }}>
                       <View style={s.line}>
                         <Text style={s.meta}>Survey CSV</Text>
-                        <Text style={s.meta}>{a.confirmed} of 3 confirmed</Text>
+                        <Text style={s.meta}>
+                          {a.confirmed} of {a.parts.length} confirmed
+                        </Text>
                       </View>
                       <View style={s.inline}>
                         {a.parts.map((_, i) => (
@@ -436,7 +443,7 @@ export default function App() {
             note={editing}
             close={() => edit(undefined)}
             saved={(lost) => {
-              if (lost) interrupt(true)
+              if (lost) interrupt(lost)
               say(editing?.conflict ? 'Resolution saved. Sync to share.' : 'Saved on this device.')
               refresh()
               edit(undefined)

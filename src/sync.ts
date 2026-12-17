@@ -1,4 +1,4 @@
-import type { Note, Result, Write } from './model'
+import type { Attachment, Note, Result, Write } from './model'
 import { Journal } from './storage'
 
 export function connect(origin: string) {
@@ -29,44 +29,100 @@ export function connect(origin: string) {
   }
 }
 
-export async function sync(
-  journal: Journal,
-  remote: ReturnType<typeof connect>,
-  options: { offline: boolean; interrupt: boolean; changed?: () => void },
+type Remote = ReturnType<typeof connect>
+type SyncOptions = { offline: boolean; interrupt: boolean | string; changed?: () => void }
+
+// Return the initial server offset or null when only this file needs another attempt.
+// A missing reply is ambiguous. Never advance a cursor until the server confirms it.
+async function transfer(
+  remote: Remote,
+  { hash, parts }: Attachment,
+  drop: boolean,
+  checkpoint: (count: number) => void,
 ) {
-  if (options.offline) return 'Offline · changes saved on this device.'
-  let resumed = 0,
-    drop = options.interrupt
-  for (const item of journal.list()) {
-    if (item.conflict) continue
-    const { id, title, body, version, pending, file } = item
-    if (pending) {
-      const result = await remote.push({ id, title, body, version, mutation: pending, file })
-      if (!result.ok) {
-        journal.receive(result.note)
-        continue
-      }
-      journal.applied(id, pending, result.note)
-      options.changed?.()
-    }
-    const upload = journal.get(id)?.attachment
-    if (!upload || upload.confirmed === upload.parts.length) continue
-    // A lost reply makes local progress a lower bound. Ask the server before sending bytes.
-    const { hash, parts } = upload
-    let { confirmed } = await remote.cursor(hash)
-    if (confirmed > 0) resumed = confirmed
-    journal.checkpoint(id, hash, confirmed)
-    while (confirmed < parts.length) {
-      const response = await remote.send(hash, confirmed, parts[confirmed], drop && confirmed === 1)
-      if (response.confirmed <= confirmed || response.confirmed > parts.length)
-        throw Error('Invalid upload cursor')
-      confirmed = response.confirmed
-      journal.checkpoint(id, hash, confirmed)
-      options.changed?.()
-    }
-    drop = false
+  const cursor = await remote.cursor(hash).catch(() => null)
+  if (
+    !cursor ||
+    !Number.isInteger(cursor.confirmed) ||
+    cursor.confirmed < 0 ||
+    cursor.confirmed > parts.length
+  )
+    return null
+  let index = cursor.confirmed
+  checkpoint(index)
+  while (index < parts.length) {
+    const next = await remote.send(hash, index, parts[index], drop && index === 1).catch(() => null)
+    if (
+      !next ||
+      !Number.isInteger(next.confirmed) ||
+      next.confirmed <= index ||
+      next.confirmed > parts.length
+    )
+      return null
+    index = next.confirmed
+    checkpoint(index)
   }
-  for (const note of await remote.pull()) journal.receive(note)
-  if (journal.list().some((n) => n.conflict)) return 'Two edits need your review.'
+  return cursor.confirmed
+}
+
+export async function sync(journal: Journal, remote: Remote, options: SyncOptions) {
+  if (options.offline) return 'Offline · changes saved on this device.'
+  const unconfirmed = new Set<string>()
+  // Save text first so an interrupted attachment cannot hold up unrelated observations.
+  for (const { id, pending, inFlight, conflict } of journal.list()) {
+    if (!pending || conflict) continue
+    // Resolve the previous receipt before submitting an edit based on that revision.
+    const keys =
+      inFlight && inFlight.mutation !== pending ? [inFlight.mutation, pending] : [pending]
+    for (const key of keys) {
+      const write = journal.prepare(id, key)
+      if (!write) break
+      const result = await remote.push(write).catch(() => null)
+      if (!result) {
+        unconfirmed.add(id)
+        journal.failed(id, 'note', key)
+      } else if (result.ok) journal.applied(id, key, result.note)
+      else journal.receive(result.note)
+      options.changed?.()
+      if (!result?.ok) break
+    }
+  }
+
+  // If a push committed and the reply was lost, the pulled revision might be our own.
+  // Retry that mutation with its original key before deciding whether two writers collided.
+  for (const note of await remote.pull()) {
+    if (!unconfirmed.has(note.id)) journal.receive(note)
+  }
+  options.changed?.()
+
+  let resumed = 0
+  let interrupt = options.interrupt
+  for (const { id, pending, attachment, conflict } of journal.list()) {
+    if (pending || conflict || !attachment || attachment.confirmed === attachment.parts.length)
+      continue
+    const drop = interrupt === true || interrupt === id
+    if (drop) interrupt = false
+    const offset = await transfer(remote, attachment, drop, (confirmed) => {
+      journal.checkpoint(id, attachment.hash, confirmed)
+      options.changed?.()
+    })
+    if (offset === null) {
+      journal.failed(id, 'upload', attachment.hash)
+      options.changed?.()
+    } else if (offset > 0) resumed = offset
+  }
+
+  const notes = journal.list()
+  const failures = notes.filter((n) => n.retry)
+  if (failures.length === 1 && failures[0].retry === 'upload')
+    return 'Upload interrupted. Sync to resume.'
+  if (failures.length > 0)
+    return (
+      failures.length +
+      (failures.length === 1 ? ' note needs' : ' notes need') +
+      ' a retry. Sync again.'
+    )
+  if (notes.some((n) => n.conflict)) return 'Two edits need your review.'
+  if (notes.some((n) => n.pending)) return 'Newer edits queued. Sync again.'
   return resumed ? 'Resumed after part ' + resumed + '. Upload complete.' : 'All changes synced.'
 }
