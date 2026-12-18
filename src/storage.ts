@@ -1,4 +1,9 @@
 import { starter, type Content, type Local, type Note, type Attachment, type Write } from './model'
+import { planMerge } from './merge'
+
+function baseline({ title, body }: Note) {
+  return { title, body }
+}
 
 // Implemented by expo-sqlite in the app and real SQLite on disk in the Node tests.
 export interface SQLite {
@@ -39,7 +44,11 @@ export class Journal {
     if (current?.conflict) throw Error('Resolve the conflict first.')
     const next: Local = {
       ...current,
-      ...record,
+      id: record.id,
+      title: record.title,
+      body: record.body,
+      // A second offline save still descends from the same synchronized revision.
+      base: current?.pending ? current.base : current && baseline(current),
       version: current?.version ?? 0,
       pending: this.uuid(),
       retry: undefined,
@@ -67,7 +76,13 @@ export class Journal {
     if (!current || current.conflict) return
     if (current.pending !== key) {
       if (current.inFlight?.mutation === key)
-        this.put({ ...current, version: note.version, inFlight: undefined, retry: undefined })
+        this.put({
+          ...current,
+          version: note.version,
+          base: baseline(note),
+          inFlight: undefined,
+          retry: undefined,
+        })
       return
     }
     this.put({ ...note, attachment: current.attachment })
@@ -89,7 +104,7 @@ export class Journal {
       this.put(note)
       return
     }
-    if (note.version <= current.version) return
+    if (note.version <= (current.conflict?.version ?? current.version)) return
     if (current.pending)
       this.put({ ...current, conflict: note, inFlight: undefined, retry: undefined })
     else
@@ -106,12 +121,16 @@ export class Journal {
       this.put({ ...other, attachment: other.file === local.file ? local.attachment : undefined })
       return
     }
-    const body = choice === 'merge' ? local.body + '\n' + other.body : local.body
-    if (body.length > 2000) throw Error('Combined note is too long. Choose one version.')
+    const proposal = choice === 'merge' ? planMerge(local, other) : null
+    if (proposal && !proposal.ok) throw Error(proposal.reason)
     this.put({
       ...local,
-      body,
+      title: proposal?.title ?? local.title,
+      body: proposal?.body ?? local.body,
+      file: proposal?.file ?? local.file,
+      base: baseline(other),
       version: other.version,
+      inFlight: undefined,
       conflict: undefined,
       retry: undefined,
       pending: this.uuid(),

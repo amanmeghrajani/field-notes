@@ -1,6 +1,12 @@
 import type { Attachment, Note, Result, Write } from './model'
 import { Journal } from './storage'
 
+export class SyncError extends Error {
+  constructor(readonly status: number) {
+    super('Sync failed (' + status + ')')
+  }
+}
+
 export function connect(origin: string) {
   async function call<T>(path: string, method = 'GET', payload?: object, drop = false): Promise<T> {
     const abort = new AbortController()
@@ -13,7 +19,7 @@ export function connect(origin: string) {
         signal: abort.signal,
       })
       if (!response.ok && !(path.startsWith('/notes/') && response.status === 409))
-        throw Error('Sync failed (' + response.status + ')')
+        throw new SyncError(response.status)
       return await response.json()
     } finally {
       clearTimeout(timer)

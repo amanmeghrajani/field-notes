@@ -16,7 +16,8 @@ import { openDatabaseSync } from 'expo-sqlite'
 import { useNetInfo } from '@react-native-community/netinfo'
 import Feather from '@expo/vector-icons/Feather'
 import { Journal } from './src/storage'
-import { connect, sync } from './src/sync'
+import { planMerge } from './src/merge'
+import { connect, sync, SyncError } from './src/sync'
 import { type Local, type Content, type Attachment, split, statusOf, trace } from './src/model'
 import { Scenery } from './src/Scenery'
 
@@ -101,6 +102,7 @@ function Editor({
     [interrupt, drop] = useState(false),
     [error, report] = useState(''),
     [writing, write] = useState(false)
+  const preview = note?.conflict && planMerge(note, note.conflict)
   async function save() {
     if (writing) return
     write(true)
@@ -159,24 +161,44 @@ function Editor({
           </View>
           {note?.conflict ? (
             <>
-              <Text style={s.body}>
-                The device and the team changed the same note. Choose which text to keep.
-              </Text>
               {[note, note.conflict].map((entry, i) => (
-                <View key={i} style={s.card}>
-                  <Text style={s.eyebrow}>
-                    {i === 0 ? 'ON THIS DEVICE' : 'TEAM COPY'} · V{entry.version}
+                <View key={i} style={[s.card, s.copy]}>
+                  <Text style={s.caption}>
+                    {i === 0 ? 'THIS DEVICE' : 'TEAM COPY'} · V{entry.version}
                   </Text>
                   <Text style={s.name}>{entry.title}</Text>
                   <Text style={s.body}>{entry.body}</Text>
+                  {entry.file && <Text style={s.meta}>Survey CSV · {entry.file.slice(0, 8)}</Text>}
                 </View>
               ))}
-              <Button
-                id="merge"
-                label="Keep both observations"
-                icon="git-merge"
-                onPress={() => resolve('merge')}
-              />
+              {preview?.ok ? (
+                <>
+                  <View style={[s.card, s.copy, s.preview]} testID="merge-preview">
+                    <View style={s.inline}>
+                      <Feather name="git-merge" size={15} color={ink} />
+                      <Text style={s.eyebrow}>MERGE PREVIEW</Text>
+                    </View>
+                    <Text style={s.name}>{preview.title}</Text>
+                    <Text style={s.body} testID="merged-text">
+                      {preview.body}
+                    </Text>
+                    {preview.file && (
+                      <Text style={s.meta}>Survey CSV · {preview.file.slice(0, 8)}</Text>
+                    )}
+                    <Text style={s.meta}>{preview.detail}</Text>
+                  </View>
+                  <Button
+                    id="merge"
+                    label="Use merged copy"
+                    icon="git-merge"
+                    onPress={() => resolve('merge')}
+                  />
+                </>
+              ) : (
+                <Text role="alert" style={s.warn}>
+                  {preview?.reason}
+                </Text>
+              )}
               <Button
                 id="mine"
                 label="Keep mine"
@@ -288,8 +310,12 @@ export default function App() {
     try {
       await remote.peer(id)
       say('Teammate edit saved. Sync to compare.')
-    } catch {
-      say('Start the local API and try again.')
+    } catch (error) {
+      say(
+        error instanceof SyncError && error.status === 422
+          ? 'There is no room for another sample observation.'
+          : 'Start the local API and try again.',
+      )
     } finally {
       working(false)
     }
@@ -388,6 +414,7 @@ export default function App() {
                     <Text style={[s.tag, warn && s.warn]}>{status}</Text>
                   </View>
                   <Text style={s.body}>{item.body}</Text>
+                  {!a && item.file && <Text style={s.meta}>Survey CSV · team copy</Text>}
                   {a && (
                     <View style={{ gap: 7 }}>
                       <View style={s.line}>
@@ -497,6 +524,8 @@ const s = StyleSheet.create({
     padding: 17,
     gap: 11,
   },
+  copy: { gap: 6, padding: 14 },
+  preview: { backgroundColor: '#e6efe4', borderColor: '#b2cbb2' },
   name: { fontSize: 18, fontWeight: '600', color: ink, letterSpacing: -0.35 },
   input: {
     borderColor: '#c6c9b9',

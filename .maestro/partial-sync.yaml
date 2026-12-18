@@ -5,6 +5,12 @@ appId: host.exp.Exponent
     id: "network"
 - tapOn:
     id: "network"
+# Expo Go can consume the first touch after the developer menu closes.
+- runFlow:
+    when:
+      visible: "Work offline"
+    commands:
+      - tapOn: "Work offline"
 - assertVisible: "Offline mode.*"
 - tapOn:
     id: "note-oak-bend"

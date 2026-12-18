@@ -82,18 +82,21 @@ export function api(path: string) {
     const updated = atomic(() => {
       const current = lookup(req.params.id)
       if (!current) return null
+      const observation = current.body.endsWith('Water rose past the marker.')
+        ? 'A heron moved downstream.'
+        : 'Water rose past the marker.'
+      const body = current.body + '\n' + observation
+      if (body.length > 2000) return 'full'
       const next = {
         ...current,
         version: current.version + 1,
-        body:
-          current.body === 'Water rose past the marker.'
-            ? 'A heron moved downstream.'
-            : 'Water rose past the marker.',
+        body,
       }
       put.run(next.id, next.title, next.body, next.version, next.file ?? null)
       return next
     })
     if (!updated) return res.sendStatus(404)
+    if (updated === 'full') return res.sendStatus(422)
     res.json(updated)
   })
   const parts = (key: string) =>

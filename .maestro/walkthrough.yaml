@@ -16,6 +16,12 @@ appId: host.exp.Exponent
     timeout: 30000
 - tapOn:
     id: "network"
+# Expo Go can consume the first touch after the developer menu closes.
+- runFlow:
+    when:
+      visible: "Work offline"
+    commands:
+      - tapOn: "Work offline"
 - assertVisible: "Offline mode.*"
 - tapOn:
     id: "new"
@@ -75,6 +81,9 @@ appId: host.exp.Exponent
 - tapOn:
     id: "note-oak-bend"
 - assertVisible: "Resolve edits"
+- assertVisible: "Shared opening kept once"
+- assertVisible:
+    id: "merged-text"
 - takeScreenshot: conflict
 - tapOn:
     id: "merge"

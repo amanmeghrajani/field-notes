@@ -2,6 +2,7 @@ export type Content = { id: string; title: string; body: string }
 export type Note = Content & { version: number; file?: string | null }
 export type Attachment = { hash: string; parts: string[]; confirmed: number }
 export type Local = Note & {
+  base?: Pick<Note, 'title' | 'body'>
   pending?: string
   inFlight?: Write
   conflict?: Note

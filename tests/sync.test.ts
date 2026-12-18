@@ -9,7 +9,8 @@ import { join } from 'node:path'
 import { api } from '../server/api.ts'
 import { Journal } from '../src/storage.ts'
 import { starter, trace, split, statusOf } from '../src/model.ts'
-import { connect, sync } from '../src/sync.ts'
+import { connect, sync, SyncError } from '../src/sync.ts'
+import { planMerge } from '../src/merge.ts'
 
 function client(path = ':memory:') {
   const db = new DatabaseSync(path)
@@ -346,3 +347,156 @@ test('the lab interrupts the selected file even if a different file starts first
   assert.equal(statusOf(c.journal.get('lake')!), 'Synced')
   c.close()
 })
+
+test('two offline additions share the original once across saves, restart and another conflict', async (t) => {
+  const { open, remote } = await setup(t)
+  const left = open()
+  const right = client()
+  const id = starter.id
+  left.journal.save({ ...starter, body: starter.body + ' First draft.' })
+  left.journal.save({ ...starter, body: starter.body + ' New tracks.' })
+  const team = starter.body + '\nLevel rising.'
+  right.journal.save({ ...starter, body: team })
+  await sync(right.journal, remote, normal)
+  await sync(left.journal, remote, normal)
+  left.close()
+  const reopened = open()
+  reopened.journal.resolve(id, 'merge')
+  assert.equal(reopened.journal.get(id)?.body, team + '\nNew tracks.')
+  right.journal.save({ ...starter, body: team + '\nRain to the east.' })
+  await sync(right.journal, remote, normal)
+  await sync(reopened.journal, remote, normal)
+  assert.equal(statusOf(reopened.journal.get(id)!), 'Conflict')
+  reopened.journal.resolve(id, 'merge')
+  await sync(reopened.journal, remote, normal)
+  const saved = (await remote.pull())[0]
+  assert.equal(saved.body, team + '\nRain to the east.\nNew tracks.')
+  assert.equal(saved.version, 4)
+  reopened.close()
+  right.close()
+})
+
+test('combining a field edit with a teammate survey keeps the new title and file', async (t) => {
+  const { open, remote, url } = await setup(t)
+  const left = open()
+  const right = client()
+  const sample = survey(trace)
+  const body = 'Fresh nests.'
+  left.journal.save({ ...starter, body })
+  right.journal.save({ ...starter, title: 'Lower Oak Bend' }, sample)
+  await sync(right.journal, remote, normal)
+  await sync(left.journal, remote, normal)
+  left.journal.resolve(starter.id, 'merge')
+  await sync(left.journal, remote, normal)
+  const saved = (await remote.pull())[0]
+  assert.equal(saved.file, sample.hash)
+  assert.equal(saved.title, 'Lower Oak Bend')
+  assert.equal(saved.body, body)
+  assert.equal(await (await fetch(url + '/uploads/' + saved.file + '/content')).text(), trace)
+  left.close()
+  right.close()
+})
+
+test('matching additions fit even if concatenating the entire notes would exceed 2,000', () => {
+  const c = client()
+  const body = starter.body + ' Reed'.repeat(390)
+  c.journal.save({ ...starter, body })
+  c.journal.receive({ ...starter, body, version: 2 })
+  c.journal.resolve(starter.id, 'merge')
+  assert.equal(c.journal.get(starter.id)!.body, body)
+  c.close()
+})
+
+test('legacy drafts and similar word stems keep the two full observations', () => {
+  for (const base of [undefined, { title: starter.title, body: 'Pine' }]) {
+    const local = { ...starter, base, body: 'Pinewood across the trail.' }
+    const peer = { ...starter, body: 'Pine beside the gate.', version: 2 }
+    const preview = planMerge(local, peer)
+    assert(preview.ok)
+    assert.equal(preview.body, local.body + '\n' + peer.body)
+  }
+})
+
+test('an obsolete reply cannot lower the team version during review', () => {
+  const c = client()
+  c.journal.save({ ...starter, body: starter.body + ' Tracks.' })
+  const newest = { ...starter, body: starter.body + '\nDusk.', version: 3 }
+  c.journal.receive(newest)
+  c.journal.receive({ ...starter, body: 'Earlier version.', version: 2 })
+  const conflict = c.journal.get(starter.id)!
+  assert.deepEqual(conflict.conflict, newest)
+  const preview = planMerge(conflict, newest)
+  assert(preview.ok)
+  c.journal.resolve(starter.id, 'merge')
+  assert.equal(c.journal.get(starter.id)?.body, preview.body)
+  assert.equal(c.journal.get(starter.id)?.version, newest.version)
+  c.close()
+})
+
+test('the teammate demo cannot append past the note limit', async (t) => {
+  const { remote } = await setup(t)
+  const full = { ...draft, body: 'x'.repeat(2000), version: 0, mutation: randomUUID() }
+  const { note } = await remote.push(full)
+  await assert.rejects(remote.peer(draft.id), (e) => e instanceof SyncError && e.status === 422)
+  assert.deepEqual(
+    (await remote.pull()).find((n) => n.id === draft.id),
+    note,
+  )
+})
+
+test('an acknowledged in-flight revision becomes the base of a newer draft', async (t) => {
+  const { open, remote } = await setup(t)
+  const left = open()
+  left.journal.save(draft)
+  await sync(
+    left.journal,
+    {
+      ...remote,
+      push: async (write) => {
+        await remote.push(write)
+        throw Error('Reply lost')
+      },
+    },
+    normal,
+  )
+  left.journal.save({ ...draft, body: draft.body + ' Tracks.' })
+  await remote.push({
+    ...draft,
+    version: 1,
+    body: draft.body + ' Birds.',
+    mutation: randomUUID(),
+  })
+  await sync(left.journal, remote, normal)
+  left.journal.resolve(draft.id, 'merge')
+  await sync(left.journal, remote, normal)
+  assert.equal(left.journal.get(draft.id)?.body, draft.body + ' Birds.\nTracks.')
+  left.close()
+})
+
+for (const kind of ['titles', 'surveys', 'length'] as const) {
+  test('an unsafe combination preserves both copies for review · ' + kind, () => {
+    const c = client()
+    const mine = kind === 'surveys' ? survey(trace) : undefined
+    c.journal.save(
+      {
+        ...starter,
+        title: kind === 'titles' ? 'Upper bank' : starter.title,
+        body: kind === 'length' ? 'x'.repeat(1500) : 'Dry.',
+      },
+      mine,
+    )
+    c.journal.receive({
+      ...starter,
+      version: 2,
+      title: kind === 'titles' ? 'Lower bank' : starter.title,
+      body: kind === 'length' ? 'y'.repeat(500) : 'Wet.',
+      file: kind === 'surveys' ? survey('new\n' + trace).hash : null,
+    })
+    const before = c.journal.get(starter.id)!
+    assert.throws(() => c.journal.resolve(starter.id, 'merge'), /choose/i)
+    assert.deepEqual(c.journal.get(starter.id), before)
+    c.journal.resolve(starter.id, 'theirs')
+    assert.equal(c.journal.get(starter.id)?.body, before.conflict?.body)
+    c.close()
+  })
+}
